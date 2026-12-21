@@ -1,7 +1,7 @@
 {
   "name": "express-crypto-market-api",
-  "version": "0.1.1",
-  "description": "Express 5 TypeScript REST, OpenAPI 3.1, and Server-Sent Events (SSE) market data API for Hyperliquid perpetuals and 10 crypto exchanges. No API keys needed.",
+  "version": "0.2.0",
+  "description": "Express 5 TypeScript REST, OpenAPI 3.1, analytics, and Server-Sent Events (SSE) market data API for Hyperliquid perpetuals and 10 crypto exchanges. No API keys needed.",
   "author": "harbourlark",
   "type": "module",
   "license": "MIT",
@@ -15,6 +15,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./analytics": {
+      "types": "./dist/analytics.d.ts",
+      "import": "./dist/analytics.js"
+    },
     "./cli": {
       "types": "./dist/cli.d.ts",
       "import": "./dist/cli.js"
@@ -24,7 +28,8 @@
   "scripts": {
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "prepublishOnly": "npm run typecheck && npm run build",
+    "test": "npm run build && node --test test/*.test.mjs",
+    "prepublishOnly": "npm run typecheck && npm run build && npm test",
     "start": "node dist/cli.js",
     "smoke": "npm run build && node dist/smoke.js"
   },

@@ -1,3 +1,19 @@
+export {
+  computeOrderBookImbalance,
+  estimateNotionalImpact,
+  median,
+  rankHyperliquidFundingExtremes,
+  summariseCrossExchangeSpread,
+  type CrossExchangeSpreadSummary,
+  type FundingExtreme,
+  type FundingExtremeOptions,
+  type HyperliquidFundingExtremes,
+  type ImpactSide,
+  type NotionalImpact,
+  type OrderBookImbalance,
+  type OrderBookImbalanceOptions,
+  type VenueDeviation,
+} from './analytics.js';
 export { APP_VERSION, createApp, HttpError, type CreateAppOptions } from './app.js';
 export {
   clearClientCache,

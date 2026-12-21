@@ -12,12 +12,16 @@ import {
   fetchHyperliquidAccount,
   fetchHyperliquidCandles,
   fetchOrderBook,
+  ALL_EXCHANGES,
   publicClientCacheSize,
   type Candle,
   type CrossExchangeSpreadSnapshot,
   type HyperliquidAccount,
   type HyperliquidPerp,
+  type CrossExchangeSpreadSummary,
+  type HyperliquidFundingExtremes,
   type L2BookStreamEvent,
+  type OrderBookImbalance,
   type MidPriceEvent,
   type NormalizedOrderBook,
 } from './index.js';
@@ -99,7 +103,7 @@ async function main(): Promise<void> {
     const exchanges = await getJson<{ count: number; exchanges: unknown[] }>(`${baseUrl}/api/exchanges`);
     assert.equal(exchanges.status, 200);
     assert.equal(exchanges.body.count, 10);
-    console.log(`[1/13] PASS /health (v${health.body.version}), /openapi.json (3.1.0), /api/exchanges (10/10)`);
+    console.log(`[1/17] PASS /health (v${health.body.version}), /openapi.json (3.1.0), /api/exchanges (10/10)`);
 
     // 2. Cold 10-exchange BTC spread fan-out + client cache population
     const spread = await getJson<CrossExchangeSpreadSnapshot>(`${baseUrl}/api/spreads/BTC?timeoutMs=15000`);
@@ -110,7 +114,7 @@ async function main(): Promise<void> {
     const healthWarm = await getJson<{ cachedClients: number }>(`${baseUrl}/health`);
     assert.equal(healthWarm.body.cachedClients, 10);
     console.log(
-      `[2/13] PASS /api/spreads/BTC (cold): ${spread.body.tickers.length}/10 live exchanges, cachedClients=${publicClientCacheSize()}, bestBid=${spread.body.bestBidExchange} @ ${spread.body.bestBidPrice}, bestAsk=${spread.body.bestAskExchange} @ ${spread.body.bestAskPrice}, crossSpread=${spread.body.crossExchangeSpreadBps} bps`,
+      `[2/17] PASS /api/spreads/BTC (cold): ${spread.body.tickers.length}/10 live exchanges, cachedClients=${publicClientCacheSize()}, bestBid=${spread.body.bestBidExchange} @ ${spread.body.bestBidPrice}, bestAsk=${spread.body.bestAskExchange} @ ${spread.body.bestAskPrice}, crossSpread=${spread.body.crossExchangeSpreadBps} bps`,
     );
 
     // 3. Warm subset spread with order-preserving deduplication + cache reuse
@@ -121,7 +125,7 @@ async function main(): Promise<void> {
     assert.equal(subset.body.tickers.length + subset.body.errors.length, 3);
     assert.equal(publicClientCacheSize(), 10);
     console.log(
-      `[3/13] PASS /api/spreads/ETH (warm dedupe): 3 unique venues from 5 listed, cachedClients still ${publicClientCacheSize()}`,
+      `[3/17] PASS /api/spreads/ETH (warm dedupe): 3 unique venues from 5 listed, cachedClients still ${publicClientCacheSize()}`,
     );
 
     // 4. Hyperliquid and Binance order books
@@ -134,7 +138,7 @@ async function main(): Promise<void> {
     assert.equal(bnBook.status, 200);
     assert.equal(bnBook.body.bids.length, 5);
     console.log(
-      `[4/13] PASS /api/orderbook: Hyperliquid BTC (${hlBook.body.spreadBps} bps) & Binance ETH (${bnBook.body.spreadBps} bps)`,
+      `[4/17] PASS /api/orderbook: Hyperliquid BTC (${hlBook.body.spreadBps} bps) & Binance ETH (${bnBook.body.spreadBps} bps)`,
     );
 
     // 5. Hyperliquid perps funding & OI
@@ -144,7 +148,7 @@ async function main(): Promise<void> {
     assert.equal(perps.status, 200);
     assert.equal(perps.body.count, 4);
     console.log(
-      `[5/13] PASS /api/hyperliquid/perps: ${perps.body.perps.map((p) => `${p.coin} (${p.fundingAprPercent}% APR)`).join(', ')}`,
+      `[5/17] PASS /api/hyperliquid/perps: ${perps.body.perps.map((p) => `${p.coin} (${p.fundingAprPercent}% APR)`).join(', ')}`,
     );
 
     // 6. Hyperliquid OHLCV candles
@@ -154,7 +158,7 @@ async function main(): Promise<void> {
     assert.equal(candles.status, 200);
     assert.equal(candles.body.count, 12);
     console.log(
-      `[6/13] PASS /api/hyperliquid/candles/BTC: 12 x 1h bars, latest close ${candles.body.candles.at(-1)?.close}`,
+      `[6/17] PASS /api/hyperliquid/candles/BTC: 12 x 1h bars, latest close ${candles.body.candles.at(-1)?.close}`,
     );
 
     // 7. Hyperliquid read-only HLP vault account
@@ -164,7 +168,7 @@ async function main(): Promise<void> {
     assert.equal(acctRes.status, 200);
     assert.ok(acctRes.body.accountValue > 0);
     console.log(
-      `[7/13] PASS /api/hyperliquid/account: HLP accountValue $${acctRes.body.accountValue.toFixed(2)}`,
+      `[7/17] PASS /api/hyperliquid/account: HLP accountValue $${acctRes.body.accountValue.toFixed(2)}`,
     );
 
     // 8. HTTP 400 validation checks across REST + SSE routes
@@ -182,7 +186,7 @@ async function main(): Promise<void> {
       assert.equal(res.status, 400, `Expected 400 for ${url}, got ${res.status}`);
       assert.ok(res.body.error.length > 0);
     }
-    console.log(`[8/13] PASS HTTP 400 validation: ${badUrls.length}/${badUrls.length} invalid requests rejected cleanly`);
+    console.log(`[8/17] PASS HTTP 400 validation: ${badUrls.length}/${badUrls.length} invalid requests rejected cleanly`);
 
     // 9. Programmatic ValidationError checks
     await assert.rejects(() => fetchOrderBook('hyperliquid', '!!!', 5), ValidationError);
@@ -191,14 +195,14 @@ async function main(): Promise<void> {
     await assert.rejects(() => fetchCrossExchangeSpread('BTC', { timeoutMs: 100 }), ValidationError);
     await assert.rejects(() => fetchHyperliquidCandles('BTC', '1h', 999), ValidationError);
     await assert.rejects(() => fetchHyperliquidAccount('0x123'), ValidationError);
-    console.log('[9/13] PASS programmatic ValidationError checks (6/6 rejected)');
+    console.log('[9/17] PASS programmatic ValidationError checks (6/6 rejected)');
 
     // 10. CORS headers & OPTIONS preflight
     const preflight = await fetch(`${baseUrl}/api/exchanges`, { method: 'OPTIONS' });
     assert.equal(preflight.status, 204);
     assert.equal(preflight.headers.get('access-control-allow-origin'), '*');
     assert.equal(health.headers.get('access-control-allow-origin'), '*');
-    console.log('[10/13] PASS CORS headers and OPTIONS 204 preflight');
+    console.log('[10/17] PASS CORS headers and OPTIONS 204 preflight');
 
     // 11. CLI flag checks (--help, --version, exit code 2 on invalid args)
     const cliPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'cli.js');
@@ -215,7 +219,7 @@ async function main(): Promise<void> {
       }
       assert.equal(exitCode, 2, `Expected exit code 2 for args ${badArgs.join(' ')}, got ${exitCode}`);
     }
-    console.log(`[11/13] PASS CLI checks (--help, --version=${verOut}, 4/4 invalid flag exit code 2)`);
+    console.log(`[11/17] PASS CLI checks (--help, --version=${verOut}, 4/4 invalid flag exit code 2)`);
 
     // 12. Live Hyperliquid allMids SSE stream
     const midsEvent = await readFirstSseData<MidPriceEvent>(
@@ -223,7 +227,7 @@ async function main(): Promise<void> {
     );
     assert.equal(midsEvent.eventId, 1);
     assert.ok(Object.keys(midsEvent.mids).length >= 1);
-    console.log(`[12/13] PASS SSE /api/stream/hyperliquid/mids: ${JSON.stringify(midsEvent.mids)}`);
+    console.log(`[12/17] PASS SSE /api/stream/hyperliquid/mids: ${JSON.stringify(midsEvent.mids)}`);
 
     // 13. Live Hyperliquid l2Book SSE stream
     const l2Event = await readFirstSseData<L2BookStreamEvent>(
@@ -234,10 +238,97 @@ async function main(): Promise<void> {
     assert.equal(l2Event.bids.length, 5);
     assert.equal(l2Event.asks.length, 5);
     console.log(
-      `[13/13] PASS SSE /api/stream/hyperliquid/l2book/BTC: bid ${l2Event.bestBid} / ask ${l2Event.bestAsk}, spread ${l2Event.spreadBps} bps`,
+      `[13/17] PASS SSE /api/stream/hyperliquid/l2book/BTC: bid ${l2Event.bestBid} / ask ${l2Event.bestAsk}, spread ${l2Event.spreadBps} bps`,
     );
 
-    console.log('All 13 live mainnet Express 5 REST + SSE checks passed.');
+
+    // 14. Order book imbalance analytics on Hyperliquid and Binance
+    const hlImb = await getJson<OrderBookImbalance>(
+      `${baseUrl}/api/analytics/imbalance/hyperliquid/BTC?depth=10&notionalUsd=50000`,
+    );
+    assert.equal(hlImb.status, 200);
+    assert.equal(hlImb.body.exchange, 'hyperliquid');
+    assert.equal(hlImb.body.depth, 10);
+    assert.ok(hlImb.body.midPrice !== null && hlImb.body.midPrice > 0);
+    assert.ok(hlImb.body.imbalance !== null && hlImb.body.imbalance >= -1 && hlImb.body.imbalance <= 1);
+    assert.ok(hlImb.body.buyImpact && hlImb.body.buyImpact.targetNotionalUsd === 50000);
+    assert.ok(hlImb.body.sellImpact && hlImb.body.sellImpact.vwap !== null);
+
+    const bnImb = await getJson<OrderBookImbalance>(`${baseUrl}/api/analytics/imbalance/binance/ETH?depth=20`);
+    assert.equal(bnImb.status, 200);
+    assert.equal(bnImb.body.exchange, 'binance');
+    assert.ok(bnImb.body.bidVolumeUsd > 0 && bnImb.body.askVolumeUsd > 0);
+    assert.equal(bnImb.body.buyImpact, null);
+    console.log(
+      `[14/17] PASS /api/analytics/imbalance: Hyperliquid BTC imbalance ${hlImb.body.imbalance} (${hlImb.body.pressure}), spread ${hlImb.body.spreadBps} bps, 50k USD buy slippage ${hlImb.body.buyImpact?.slippageBps} bps; Binance ETH imbalance ${bnImb.body.imbalance}`,
+    );
+
+    // 15. Cross-exchange spread analytics across all 10 exchanges
+    const spreadSummary = await getJson<CrossExchangeSpreadSummary & { errors: unknown[] }>(
+      `${baseUrl}/api/analytics/spread/BTC?timeoutMs=15000`,
+    );
+    assert.equal(spreadSummary.status, 200);
+    assert.equal(spreadSummary.body.symbol, 'BTC');
+    assert.ok(
+      spreadSummary.body.reachableVenueCount >= 8,
+      `Expected at least 8 reachable venues, got ${spreadSummary.body.reachableVenueCount}`,
+    );
+    assert.ok(spreadSummary.body.venueDeviations.some((v) => v.exchange === 'hyperliquid'), 'Hyperliquid missing');
+    assert.equal(
+      spreadSummary.body.venueDeviations.length + spreadSummary.body.unreachableVenues.length,
+      ALL_EXCHANGES.length,
+    );
+    assert.ok(spreadSummary.body.medianMidPrice !== null && spreadSummary.body.medianMidPrice > 0);
+    assert.ok(spreadSummary.body.bestBidExchange !== null && spreadSummary.body.bestAskExchange !== null);
+    assert.ok(spreadSummary.body.grossCrossVenueSpreadBps !== null);
+    console.log(
+      `[15/17] PASS /api/analytics/spread/BTC: ${spreadSummary.body.reachableVenueCount}/10 reachable, bestBid=${spreadSummary.body.bestBidExchange} @ ${spreadSummary.body.bestBidPrice}, bestAsk=${spreadSummary.body.bestAskExchange} @ ${spreadSummary.body.bestAskPrice}, gross ${spreadSummary.body.grossCrossVenueSpreadBps} bps, median mid ${spreadSummary.body.medianMidPrice}, venues: ${spreadSummary.body.venueDeviations.map((v) => v.exchange).join(',')}`,
+    );
+
+    // 16. Hyperliquid funding extremes
+    const extremes = await getJson<HyperliquidFundingExtremes>(
+      `${baseUrl}/api/analytics/hyperliquid/funding-extremes?limit=3&minVolumeUsd=1000000`,
+    );
+    assert.equal(extremes.status, 200);
+    assert.equal(extremes.body.limit, 3);
+    assert.equal(extremes.body.minVolumeUsd, 1000000);
+    assert.ok(extremes.body.marketsConsidered > 0);
+    assert.ok(extremes.body.topPositive.length <= 3 && extremes.body.topNegative.length <= 3);
+    for (const row of extremes.body.topPositive) {
+      assert.ok(row.fundingRateHourly > 0 && row.dayVolumeUsd >= 1000000);
+    }
+    for (const row of extremes.body.topNegative) {
+      assert.ok(row.fundingRateHourly < 0 && row.dayVolumeUsd >= 1000000);
+    }
+    for (let i = 1; i < extremes.body.topPositive.length; i += 1) {
+      const prev = extremes.body.topPositive[i - 1];
+      const cur = extremes.body.topPositive[i];
+      assert.ok(prev && cur && prev.fundingRateHourly >= cur.fundingRateHourly);
+    }
+    console.log(
+      `[16/17] PASS /api/analytics/hyperliquid/funding-extremes: ${extremes.body.marketsConsidered} markets considered; top positive ${extremes.body.topPositive.map((r) => `${r.coin} ${r.fundingAprPercent}% APR`).join(', ') || 'none'}; top negative ${extremes.body.topNegative.map((r) => `${r.coin} ${r.fundingAprPercent}% APR`).join(', ') || 'none'}`,
+    );
+
+    // 17. HTTP 400 validation on the analytics routes
+    const badAnalyticsUrls = [
+      `${baseUrl}/api/analytics/imbalance/unknown-exchange/BTC`,
+      `${baseUrl}/api/analytics/imbalance/binance/BTC?depth=0`,
+      `${baseUrl}/api/analytics/imbalance/binance/BTC?notionalUsd=-1`,
+      `${baseUrl}/api/analytics/spread/BTC?exchanges=hyperliquid,notreal`,
+      `${baseUrl}/api/analytics/spread/BTC?timeoutMs=10`,
+      `${baseUrl}/api/analytics/hyperliquid/funding-extremes?limit=0`,
+      `${baseUrl}/api/analytics/hyperliquid/funding-extremes?minVolumeUsd=-5`,
+    ];
+    for (const url of badAnalyticsUrls) {
+      const res = await getJson<{ error: string }>(url);
+      assert.equal(res.status, 400, `Expected 400 for ${url}, got ${res.status}`);
+      assert.ok(res.body.error.length > 0);
+    }
+    console.log(
+      `[17/17] PASS HTTP 400 validation on analytics routes: ${badAnalyticsUrls.length}/${badAnalyticsUrls.length} invalid requests rejected cleanly`,
+    );
+
+    console.log('All 17 live mainnet Express 5 REST + SSE + analytics checks passed.');
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.close((err) => (err ? reject(err) : resolve()));

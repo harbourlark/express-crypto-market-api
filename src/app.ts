@@ -5,6 +5,11 @@ import express, {
   type Response,
 } from 'express';
 import { z, ZodError } from 'zod';
+import {
+  computeOrderBookImbalance,
+  rankHyperliquidFundingExtremes,
+  summariseCrossExchangeSpread,
+} from './analytics.js';
 import { publicClientCacheSize } from './clients.js';
 import {
   EXCHANGE_INFOS,
@@ -25,7 +30,7 @@ import {
   validateSymbol,
 } from './validation.js';
 
-export const APP_VERSION = '0.1.1';
+export const APP_VERSION = '0.2.0';
 
 export interface CreateAppOptions {
   readonly cors?: boolean;
@@ -69,6 +74,21 @@ const candlesQuerySchema = z.object({
     message: 'Invalid Hyperliquid candle interval',
   }),
   limit: z.coerce.number().int().min(1).max(500).default(24),
+});
+
+const imbalanceQuerySchema = z.object({
+  depth: z.coerce.number().int().min(1).max(50).default(10),
+  notionalUsd: z.coerce.number().positive().finite().max(1_000_000_000).optional(),
+});
+
+const analyticsSpreadQuerySchema = z.object({
+  exchanges: z.string().optional(),
+  timeoutMs: z.coerce.number().int().min(500).max(60_000).optional(),
+});
+
+const fundingExtremesQuerySchema = z.object({
+  limit: z.coerce.number().int().min(1).max(50).default(5),
+  minVolumeUsd: z.coerce.number().nonnegative().finite().optional(),
 });
 
 const addressParamsSchema = z.object({
@@ -184,6 +204,31 @@ export function createApp(options: CreateAppOptions = {}): Express {
     const { address } = addressParamsSchema.parse(req.params);
     const account = await fetchHyperliquidAccount(address);
     res.json(account);
+  });
+
+  // Pure analytics routes: Siebly SDK fetches feed zero-network functions in src/analytics.ts.
+  app.get('/api/analytics/imbalance/:exchange/:symbol', async (req: Request, res: Response) => {
+    const { exchange, symbol } = orderbookParamsSchema.parse(req.params);
+    const { depth, notionalUsd } = imbalanceQuerySchema.parse(req.query);
+    const book = await fetchOrderBook(exchange, symbol, depth);
+    res.json(computeOrderBookImbalance(book, { depth, notionalUsd }));
+  });
+
+  app.get('/api/analytics/spread/:symbol', async (req: Request, res: Response) => {
+    const { symbol } = symbolParamSchema.parse(req.params);
+    const { exchanges: rawExchanges, timeoutMs } = analyticsSpreadQuerySchema.parse(req.query);
+    const exchanges = parseCsvExchanges(rawExchanges);
+    const snapshot = await fetchCrossExchangeSpread(symbol, { exchanges, timeoutMs });
+    res.json({
+      ...summariseCrossExchangeSpread(snapshot),
+      errors: snapshot.errors,
+    });
+  });
+
+  app.get('/api/analytics/hyperliquid/funding-extremes', async (req: Request, res: Response) => {
+    const { limit, minVolumeUsd } = fundingExtremesQuerySchema.parse(req.query);
+    const perps = await fetchHyperliquidPerps();
+    res.json(rankHyperliquidFundingExtremes(perps, { limit, minVolumeUsd }));
   });
 
   app.get('/api/stream/hyperliquid/mids', (req: Request, res: Response) => {

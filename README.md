@@ -5,7 +5,7 @@
 [![TypeScript 5](https://img.shields.io/badge/TypeScript-5.8-blue.svg)](https://www.typescriptlang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](./LICENSE)
 
-Typed **Express 5** REST, OpenAPI 3.1, and Server-Sent Events (SSE) market data API for Hyperliquid perpetuals and 10 crypto exchanges in strict TypeScript. Runs directly against live mainnet feeds with zero API keys required.
+Typed **Express 5** REST, OpenAPI 3.1, order book analytics, and Server-Sent Events (SSE) market data API for Hyperliquid perpetuals and 10 crypto exchanges in strict TypeScript. Runs directly against live mainnet feeds with zero API keys required.
 
 ## Architecture
 
@@ -17,6 +17,9 @@ Express 5 App (src/app.ts)
   |-- Optional CORS + OPTIONS 204 preflight
   |-- Zod + ValidationError -> structured HTTP 400 JSON
   |-- GET /openapi.json (OpenAPI 3.1.0) & GET /health
+  |
+  |-- Analytics routes --> Pure zero-network analytics (src/analytics.ts)
+  |     |-- imbalance, cross-exchange spread summary, Hyperliquid funding extremes
   |
   |-- REST fan-out (src/exchanges.ts) --> Lazy SDK Client Cache (src/clients.ts)
   |     |-- Promise.allSettled + optional per-venue timeoutMs
@@ -34,6 +37,8 @@ Express 5 App (src/app.ts)
 - **Strict request and programmatic validation**: Zod route schemas paired with `ValidationError` and order-preserving exchange/coin deduplication (`src/validation.ts`) return clean HTTP 400 JSON responses across both REST and SSE endpoints.
 - **OpenAPI 3.1 specification**: served live at `GET /openapi.json`.
 - **Server-Sent Events (SSE) over live WebSockets**: bridges `@siebly/hyperliquid-api` `WebsocketClient` (`allMids` and `l2Book`) into HTTP `text/event-stream` feeds with 15-second keepalives and automatic WebSocket teardown on client disconnect.
+- **Pure order book and funding analytics**: `src/analytics.ts` (also importable from `express-crypto-market-api/analytics`) computes top-N order book imbalance, mid price, spread in bps, and notional VWAP slippage, summarises cross-exchange spreads with median mid and per-venue deviation, and ranks Hyperliquid perpetual funding extremes with annualised percentages. The functions take already normalised snapshots, so they are deterministic and need no network access.
+- **Zero-network `node:test` suite**: `npm test` runs the analytics unit tests plus Express 5 routing, OpenAPI, health, 404, CORS, and HTTP 400 validation checks against an ephemeral localhost server, with no live exchange calls.
 - **Concurrent 10-exchange spread fan-out**: queries all 10 active Siebly exchange SDKs in parallel using `Promise.allSettled` with optional per-venue `timeoutMs` isolation so a single slow venue never fails the entire response.
 
 ## Supported exchanges (10 active Siebly SDKs)
@@ -67,7 +72,13 @@ Start with custom host, port, and CORS headers:
 node dist/cli.js --port 8080 --host 0.0.0.0 --cors
 ```
 
-Run the 13-check live mainnet smoke test (REST, client cache reuse, validation, CORS, CLI flags, and live Hyperliquid SSE streams, no API keys needed):
+Run the zero-network test suite (19 `node:test` cases covering the pure analytics functions and Express 5 routing, no network needed):
+
+```bash
+npm test
+```
+
+Run the 17-check live mainnet smoke test (REST, analytics routes across Hyperliquid and all 10 exchanges, client cache reuse, validation, CORS, CLI flags, and live Hyperliquid SSE streams, no API keys needed):
 
 ```bash
 npm run smoke
@@ -94,18 +105,33 @@ Invalid flags or out-of-range values exit with code `2`.
 | `GET /api/exchanges` | List of all 10 supported exchanges and SDK packages |
 | `GET /api/spreads/:symbol?exchanges=hyperliquid,binance,okx&timeoutMs=5000` | Concurrent cross-exchange spread snapshot with optional deduplicated venue filter and per-venue timeout |
 | `GET /api/orderbook/:exchange/:symbol?depth=10` | Normalised order book with spread in bps and top-of-book depth in USD |
+| `GET /api/analytics/imbalance/:exchange/:symbol?depth=10&notionalUsd=50000` | Top-N order book imbalance in [-1, 1], bid/ask volumes and ratio, mid price, spread in bps, and optional buy/sell VWAP slippage for a target notional |
+| `GET /api/analytics/spread/:symbol?exchanges=hyperliquid,binance,okx&timeoutMs=5000` | Best bid/ask across up to 10 exchanges, gross cross-venue spread in bps, median mid price, per-venue deviation in bps, and reachable venue count |
+| `GET /api/analytics/hyperliquid/funding-extremes?limit=5&minVolumeUsd=1000000` | Top positive and top negative Hyperliquid perpetual funding rates with annualised percentages and an optional 24h volume filter |
 | `GET /api/hyperliquid/perps?coins=BTC,ETH,SOL,HYPE&sort=openInterest&limit=20` | Hyperliquid perp funding APR, open interest, mark/oracle prices, and 24h volume |
 | `GET /api/hyperliquid/candles/:symbol?interval=1h&limit=24` | Hyperliquid OHLCV candles |
 | `GET /api/hyperliquid/account/:address` | Read-only Hyperliquid perp account summary and open positions |
 | `GET /api/stream/hyperliquid/mids?coins=BTC,ETH,SOL,HYPE&maxEvents=0` | Live SSE stream of Hyperliquid mid prices |
 | `GET /api/stream/hyperliquid/l2book/:coin?depth=5&maxEvents=0` | Live SSE stream of Hyperliquid L2 order book updates |
 
+## Analytics example
+
+```bash
+curl "http://127.0.0.1:3000/api/analytics/imbalance/hyperliquid/BTC?depth=10&notionalUsd=50000"
+curl "http://127.0.0.1:3000/api/analytics/spread/BTC?timeoutMs=8000"
+curl "http://127.0.0.1:3000/api/analytics/hyperliquid/funding-extremes?limit=5&minVolumeUsd=1000000"
+```
+
+The gross cross-venue spread is `(best bid across venues - best ask across venues) / median mid x 10,000`, so a positive value means the best bid on one venue sits above the best ask on another.
+
 ## Programmatic usage
 
 ```ts
 import {
+  computeOrderBookImbalance,
   createApp,
   fetchCrossExchangeSpread,
+  fetchOrderBook,
   fetchHyperliquidPerps,
   publicClientCacheSize,
 } from 'express-crypto-market-api';
@@ -123,11 +149,25 @@ console.log(spread.crossExchangeSpreadBps, publicClientCacheSize());
 
 const topPerps = await fetchHyperliquidPerps({ sort: 'funding', limit: 5 });
 console.log(topPerps);
+
+// Pure analytics on a book fetched through the Siebly SDKs
+const book = await fetchOrderBook('hyperliquid', 'BTC', 20);
+const imbalance = computeOrderBookImbalance(book, { depth: 10, notionalUsd: 50_000 });
+console.log(imbalance.imbalance, imbalance.buyImpact?.slippageBps);
+```
+
+The analytics helpers are also available from the `./analytics` subpath:
+
+```ts
+import {
+  rankHyperliquidFundingExtremes,
+  summariseCrossExchangeSpread,
+} from 'express-crypto-market-api/analytics';
 ```
 
 ## Security and API keys
 
-This starter uses public market data endpoints and read-only Hyperliquid account lookups, so no API keys or private keys are needed.
+This starter, including the analytics routes, uses public market data endpoints and read-only Hyperliquid account lookups, so no API keys or private keys are needed.
 
 If you extend this service with authenticated order placement or account management routes using the Siebly SDKs:
 - Apply strict IP whitelists on every exchange API key.
