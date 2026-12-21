@@ -5,14 +5,14 @@ export function buildOpenApiSpec() {
     openapi: '3.1.0',
     info: {
       title: 'Express 5 Crypto Market Data API',
-      version: '0.1.0',
+      version: '0.1.1',
       description:
         'Typed Express 5 REST and Server-Sent Events (SSE) market data API powered by all 10 active Siebly exchange SDKs. No API keys required.',
     },
     paths: {
       '/health': {
         get: {
-          summary: 'Health check and configured exchange count',
+          summary: 'Health check, API version, configured exchange count, and cached client count',
           responses: { '200': { description: 'Service is healthy' } },
         },
       },

@@ -5,6 +5,7 @@ import express, {
   type Response,
 } from 'express';
 import { z, ZodError } from 'zod';
+import { publicClientCacheSize } from './clients.js';
 import {
   EXCHANGE_INFOS,
   fetchCrossExchangeSpread,
@@ -13,11 +14,22 @@ import {
   fetchHyperliquidPerps,
   fetchOrderBook,
   isCandleInterval,
-  isExchangeId,
 } from './exchanges.js';
 import { buildOpenApiSpec } from './openapi.js';
 import { streamHyperliquidL2BookSse, streamHyperliquidMidsSse } from './sse.js';
-import { ALL_EXCHANGES, type ExchangeId } from './types.js';
+import { ALL_EXCHANGES } from './types.js';
+import {
+  ValidationError,
+  parseCsvExchanges,
+  validateCoins,
+  validateSymbol,
+} from './validation.js';
+
+export const APP_VERSION = '0.1.1';
+
+export interface CreateAppOptions {
+  readonly cors?: boolean;
+}
 
 export class HttpError extends Error {
   readonly status: number;
@@ -30,6 +42,11 @@ export class HttpError extends Error {
 
 const symbolParamSchema = z.object({
   symbol: z.string().trim().min(1).max(24),
+});
+
+const spreadsQuerySchema = z.object({
+  exchanges: z.string().optional(),
+  timeoutMs: z.coerce.number().int().min(500).max(60_000).optional(),
 });
 
 const orderbookParamsSchema = z.object({
@@ -75,39 +92,33 @@ const l2BookStreamQuerySchema = z.object({
   maxEvents: z.coerce.number().int().min(0).max(1000).default(0),
 });
 
-function parseCsvExchanges(raw: unknown): ExchangeId[] {
-  if (typeof raw !== 'string' || raw.trim().length === 0) {
-    return [...ALL_EXCHANGES];
-  }
-  const parsed: ExchangeId[] = [];
-  for (const part of raw.split(',')) {
-    const id = part.trim().toLowerCase();
-    if (!id) continue;
-    if (!isExchangeId(id)) {
-      throw new HttpError(400, `Unsupported exchange: ${id}. Valid exchanges: ${ALL_EXCHANGES.join(', ')}`);
-    }
-    if (!parsed.includes(id)) {
-      parsed.push(id);
-    }
-  }
-  if (parsed.length === 0) {
-    return [...ALL_EXCHANGES];
-  }
-  return parsed;
-}
-
-export function createApp(): Express {
+export function createApp(options: CreateAppOptions = {}): Express {
   const app = express();
   app.disable('x-powered-by');
   app.use(express.json());
+
+  if (options.cors) {
+    app.use((req: Request, res: Response, next: NextFunction) => {
+      res.setHeader('Access-Control-Allow-Origin', '*');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+      next();
+    });
+  }
 
   const openApiSpec = buildOpenApiSpec();
 
   app.get('/health', (_req: Request, res: Response) => {
     res.json({
       status: 'ok',
+      version: APP_VERSION,
       framework: 'express@5',
       exchangesConfigured: EXCHANGE_INFOS.length,
+      cachedClients: publicClientCacheSize(),
       timestamp: new Date().toISOString(),
     });
   });
@@ -126,8 +137,9 @@ export function createApp(): Express {
   // Express 5 forwards rejected promises from async handlers straight to error middleware.
   app.get('/api/spreads/:symbol', async (req: Request, res: Response) => {
     const { symbol } = symbolParamSchema.parse(req.params);
-    const exchanges = parseCsvExchanges(req.query['exchanges']);
-    const snapshot = await fetchCrossExchangeSpread(symbol, exchanges);
+    const { exchanges: rawExchanges, timeoutMs } = spreadsQuerySchema.parse(req.query);
+    const exchanges = parseCsvExchanges(rawExchanges);
+    const snapshot = await fetchCrossExchangeSpread(symbol, { exchanges, timeoutMs });
     res.json(snapshot);
   });
 
@@ -140,12 +152,13 @@ export function createApp(): Express {
 
   app.get('/api/hyperliquid/perps', async (req: Request, res: Response) => {
     const { coins, sort, limit } = perpsQuerySchema.parse(req.query);
-    const coinList = coins
+    const rawList = coins
       ? coins
           .split(',')
           .map((c) => c.trim())
           .filter((c) => c.length > 0)
       : undefined;
+    const coinList = rawList && rawList.length > 0 ? validateCoins(rawList, 'coins') : undefined;
     const perps = await fetchHyperliquidPerps({ coins: coinList, sort, limit });
     res.json({
       count: perps.length,
@@ -157,9 +170,10 @@ export function createApp(): Express {
   app.get('/api/hyperliquid/candles/:symbol', async (req: Request, res: Response) => {
     const { symbol } = symbolParamSchema.parse(req.params);
     const { interval, limit } = candlesQuerySchema.parse(req.query);
-    const candles = await fetchHyperliquidCandles(symbol, interval, limit);
+    const validatedSymbol = validateSymbol(symbol, 'symbol');
+    const candles = await fetchHyperliquidCandles(validatedSymbol, interval, limit);
     res.json({
-      symbol: symbol.toUpperCase(),
+      symbol: validatedSymbol,
       interval,
       count: candles.length,
       candles,
@@ -174,12 +188,14 @@ export function createApp(): Express {
 
   app.get('/api/stream/hyperliquid/mids', (req: Request, res: Response) => {
     const { coins, maxEvents } = midsStreamQuerySchema.parse(req.query);
-    const coinList = coins
+    const rawCoins = coins
       .split(',')
       .map((c) => c.trim())
       .filter((c) => c.length > 0);
+    const validatedCoins =
+      rawCoins.length > 0 ? validateCoins(rawCoins, 'coins') : ['BTC', 'ETH', 'SOL', 'HYPE'];
     streamHyperliquidMidsSse(req, res, {
-      coins: coinList.length > 0 ? coinList : ['BTC', 'ETH', 'SOL', 'HYPE'],
+      coins: validatedCoins,
       maxEvents,
     });
   });
@@ -187,7 +203,8 @@ export function createApp(): Express {
   app.get('/api/stream/hyperliquid/l2book/:coin', (req: Request, res: Response) => {
     const { coin } = l2BookStreamParamsSchema.parse(req.params);
     const { depth, maxEvents } = l2BookStreamQuerySchema.parse(req.query);
-    streamHyperliquidL2BookSse(req, res, { coin, depth, maxEvents });
+    const validatedCoin = validateSymbol(coin, 'coin');
+    streamHyperliquidL2BookSse(req, res, { coin: validatedCoin, depth, maxEvents });
   });
 
   app.use((_req: Request, res: Response) => {
@@ -203,6 +220,11 @@ export function createApp(): Express {
           message: issue.message,
         })),
       });
+      return;
+    }
+
+    if (err instanceof ValidationError) {
+      res.status(400).json({ error: err.message });
       return;
     }
 
