@@ -1,5 +1,6 @@
 # express-crypto-market-api
 
+[![npm version](https://img.shields.io/npm/v/express-crypto-market-api.svg)](https://www.npmjs.com/package/express-crypto-market-api)
 [![Node >=20](https://img.shields.io/badge/node-%3E%3D20.0.0-brightgreen.svg)](https://nodejs.org/)
 [![Express 5](https://img.shields.io/badge/express-5.x-000000.svg)](https://expressjs.com/)
 [![TypeScript 5](https://img.shields.io/badge/TypeScript-5.8-blue.svg)](https://www.typescriptlang.org/)
